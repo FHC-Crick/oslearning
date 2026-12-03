@@ -2,6 +2,8 @@
 #![no_std]
 #![no_main]
 
+use crate::dev::display::vga;
+
 mod dev;
 mod print;
 
@@ -9,6 +11,7 @@ core::arch::global_asm!(include_str!("asm/startup.asm"));
 
 #[unsafe(no_mangle)]
 pub extern "C" fn start_rust_kernel(_mbi_magic: u32, _mbi_base: u64) {
+    vga::init();
     main();
 }
 
