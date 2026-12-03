@@ -1,6 +1,5 @@
 use super::Point;
 
-
 static CURSOR: spin::Mutex<Point> = spin::Mutex::new(Point(0, 0));
 pub const VGA_WIDTH: usize = 80;
 pub const VGA_BUFFER: *mut u16 = 0xb8000 as *mut u16;
@@ -33,7 +32,11 @@ pub fn put_char_at(x: usize, y: usize, ch: char) {
         0xfeu16
     };
 
-    unsafe { VGA_BUFFER.add(y * VGA_WIDTH + x).write_volatile(0x0fu16 << 8 | b) };
+    unsafe {
+        VGA_BUFFER
+            .add(y * VGA_WIDTH + x)
+            .write_volatile(0x0fu16 << 8 | b)
+    };
 }
 
 /// Put a char to cursor location.
@@ -79,16 +82,19 @@ fn flush_cursor_location(x: usize, y: usize) {
 
 /// Move every line up by one and clear the last line.
 fn scroll() {
-    for y in 1..VGA_HEIGHT {
-        unsafe {
-            core::ptr::copy(
-                VGA_BUFFER.add(y * VGA_WIDTH),
-                VGA_BUFFER.add((y - 1) * VGA_WIDTH),
-                VGA_WIDTH,
-            );
+    unsafe {
+        // Copy each cell with volatile accesses: VGA memory is MMIO, so the
+        // compiler must not merge or drop the reads and writes.
+        for y in 1..VGA_HEIGHT {
+            for x in 0..VGA_WIDTH {
+                let cell = VGA_BUFFER.add(y * VGA_WIDTH + x).read_volatile();
+                VGA_BUFFER.add((y - 1) * VGA_WIDTH + x).write_volatile(cell);
+            }
         }
-    }
-    for x in 0..VGA_WIDTH {
-        unsafe { VGA_BUFFER.add((VGA_HEIGHT - 1) * VGA_WIDTH + x).write_volatile(0x0f20u16) };
+        for x in 0..VGA_WIDTH {
+            VGA_BUFFER
+                .add((VGA_HEIGHT - 1) * VGA_WIDTH + x)
+                .write_volatile(0x0f20u16);
+        }
     }
 }
