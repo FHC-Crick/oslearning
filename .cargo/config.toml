@@ -1,0 +1,7 @@
+[build]
+target = "x86_64-unknown-none"
+
+
+[target.x86_64-unknown-none]
+runner = ".cargo/runner.sh"
+rustflags = ["-C", "relocation-model=static", "-C", "link-arg=-no-pie", "-C", "link-arg=-Tlinker.ld"]
