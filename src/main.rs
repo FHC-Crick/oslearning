@@ -1,11 +1,13 @@
 // src/main.rs
 #![no_std]
 #![no_main]
+#![feature(abi_x86_interrupt)]
 
 use crate::dev::display::vga;
 
 mod dev;
 mod print;
+mod traps;
 
 core::arch::global_asm!(include_str!("asm/startup.asm"));
 
@@ -17,6 +19,10 @@ pub extern "C" fn start_rust_kernel(_mbi_magic: u32, _mbi_base: u64) {
 
 pub extern "C" fn main() {
     println!("Hello world is back!");
+    
+    traps::init();
+
+    unsafe { core::arch::asm!("int3"); }
 }
 
 #[panic_handler]

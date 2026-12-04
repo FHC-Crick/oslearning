@@ -282,7 +282,9 @@ saved_mbi:
 .section .stack, "aw", @nobits
 .align 16
 stack_bottom:
-    .skip 16384
+    /* Increase kernel stack size to prevent stack overflow
+     * during IDT initialization. */
+    .skip 1024 * 64
 stack_top:
 
 .section .note.GNU-stack, "", @progbits
