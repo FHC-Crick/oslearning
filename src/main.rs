@@ -22,7 +22,15 @@ pub extern "C" fn main() {
     
     traps::init();
 
-    unsafe { core::arch::asm!("int3"); }
+    // Try to trigger a kernel stack overflow by a lot of recursion.
+    // fn recursive_sum(n: usize) -> usize {
+    //     if n == 0 {
+    //         0
+    //     } else {
+    //         n + recursive_sum(n - 1)
+    //     }
+    // }
+    // println!("{}", recursive_sum(10000));
 }
 
 #[panic_handler]

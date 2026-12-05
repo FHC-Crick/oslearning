@@ -140,6 +140,10 @@ long_mode_entry:
     mov fs, ax
     mov gs, ax
 
+    /* Build the TSS descriptor in GDT[3] and load the task register so the
+     * double-fault gate can switch to its dedicated IST stack. */
+    call tss_init
+
     /* Print "\(^o^)/" at the start of the second line: the VGA text
      * buffer has 80 columns of 2 bytes each, so line 2 is 160 bytes
      * past 0xB8000.  Each cell is a character byte followed by an
@@ -170,6 +174,8 @@ halt:
     jmp halt
     
 .equ COM1_BASE, 0x3f8
+/* 64-bit TSS size: 0x68 bytes, so the descriptor limit is 0x67. */
+.equ TSS_SIZE, 104
 /* Initialize COM1: 115200 baud, 8 data bits, no parity, 1 stop bit. */
 serial_init:
     mov dx, COM1_BASE + 1          /* IER */
@@ -232,6 +238,65 @@ serial_puts:
     ret
 
 
+/* Build the 64-bit TSS descriptor in GDT[3] and load TR = 0x18.
+ *
+ * The TSS itself lives in .bss; only IST1 is used.  The double-fault gate
+ * is configured with IST index 0 in Rust, which maps to IST1 in hardware,
+ * so a double fault switches RSP to double_fault_stack_top. */
+tss_init:
+    /* Zero the TSS. */
+    cld
+    lea rdi, [rip + tss]
+    xor eax, eax
+    mov ecx, TSS_SIZE / 8
+    rep stosq
+
+    /* IST1 = top of the double-fault stack. */
+    lea rax, [rip + double_fault_stack_top]
+    mov qword ptr [rip + tss + 0x24], rax
+
+    /* No I/O permission bitmap: iomap_base points just past the TSS. */
+    mov word ptr [rip + tss + 0x66], TSS_SIZE
+
+    /* 64-bit available-TSS descriptor: base = &tss, limit = size - 1.
+     * Low quadword: limit[15:0] | base[15:0] << 16 | base[23:16] << 32 |
+     *               type << 40 | base[31:24] << 56. */
+    lea rbx, [rip + tss]
+
+    mov rax, rbx
+    shl rax, 16
+    and eax, 0xFFFF0000
+    or rax, (TSS_SIZE - 1)
+
+    mov rcx, rbx
+    shr rcx, 16
+    and ecx, 0xFF
+    shl rcx, 32
+    or rax, rcx
+
+    mov rcx, 0x89                   /* present | 64-bit available TSS */
+    shl rcx, 40
+    or rax, rcx
+
+    mov rcx, rbx
+    shr rcx, 24
+    and ecx, 0xFF
+    shl rcx, 56
+    or rax, rcx
+
+    mov qword ptr [rip + gdt + 0x18], rax
+
+    /* High quadword: base[63:32]. */
+    mov rcx, rbx
+    shr rcx, 32
+    mov qword ptr [rip + gdt + 0x20], rcx
+
+    /* Load the task register with GDT index 3 (selector 0x18, RPL 0). */
+    mov ax, 0x18
+    ltr ax
+    ret
+
+
 /* ------------------------------------------------------------------ */
 /* Data                                                               */
 /* ------------------------------------------------------------------ */
@@ -245,11 +310,15 @@ enter_rust_msg:
 return_from_rust_msg:
     .asciz "Entering Rust and return successfully, halting.\r\n"
 
+/* The GDT is writable: tss_init fills GDT[3] in at boot. */
+.section .data
 .align 8
 gdt:
     .quad 0
     .quad 0x00AF9A000000FFFF       /* 64-bit code, DPL0 */
     .quad 0x00CF92000000FFFF       /* flat data, DPL0 */
+    .quad 0                        /* TSS descriptor, patched by tss_init */
+    .quad 0
 gdt_end:
 gdt_ptr:
     .word gdt_end - gdt - 1
@@ -279,6 +348,13 @@ saved_magic:
 saved_mbi:
     .skip 4
 
+/* 64-bit task state segment.  tss_init zeroes it and fills in IST1 and
+ * iomap_base; the size (0x68) must match the descriptor limit in GDT[3]. */
+.align 16
+tss:
+    .skip TSS_SIZE
+tss_end:
+
 .section .stack, "aw", @nobits
 .align 16
 stack_bottom:
@@ -286,5 +362,11 @@ stack_bottom:
      * during IDT initialization. */
     .skip 1024 * 64
 stack_top:
+
+.align 16
+double_fault_stack_bottom:
+    /* Make an independent stack for `on_double_fault`. */
+    .skip 1024 * 16
+double_fault_stack_top:
 
 .section .note.GNU-stack, "", @progbits
