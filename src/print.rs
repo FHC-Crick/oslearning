@@ -9,6 +9,7 @@ impl Printer {
             while (crate::dev::inb(COM1_BASE + 5) & 0x20) == 0 {}
             crate::dev::outb(COM1_BASE, byte);
         }
+        crate::dev::display::vga::put_char(byte as char);
     }
 }
 
