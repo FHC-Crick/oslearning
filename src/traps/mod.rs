@@ -11,11 +11,26 @@ use x86_64::{
 };
 
 pub mod exceptions;
+pub mod interrupts;
+pub mod pic;
 
 pub const DOUBLE_FAULT_STACK_IDX: usize = 0;
 pub const DOUBLE_FAULT_STACK_SIZE: usize = 1024 * 16;
 
 static mut DOUBLE_FAULT_STACK: [u8; DOUBLE_FAULT_STACK_SIZE] = [0; DOUBLE_FAULT_STACK_SIZE];
+
+#[repr(u8)]
+#[derive(Debug, Clone, Copy)]
+pub enum IrqNums {
+    Keyboard = 33,
+}
+
+impl IrqNums {
+    pub fn as_u8(&self) -> u8 {
+        *self as u8
+    }
+}
+
 
 static IDT: LazyLock<InterruptDescriptorTable> = LazyLock::new(|| {
     let mut idt = InterruptDescriptorTable::new();
@@ -25,6 +40,7 @@ static IDT: LazyLock<InterruptDescriptorTable> = LazyLock::new(|| {
             .set_handler_fn(exceptions::on_double_fault)
             .set_stack_index(DOUBLE_FAULT_STACK_IDX as u16)
     };
+    idt[IrqNums::Keyboard.as_u8()].set_handler_fn(interrupts::on_keyboard_interrupt);
     idt
 });
 
@@ -59,4 +75,6 @@ pub fn init() {
         SS::set_reg(data_sel);
         load_tss(tss_sel);
     }
+
+    pic::init();
 }

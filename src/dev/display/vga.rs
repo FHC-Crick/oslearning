@@ -69,6 +69,33 @@ pub fn put_char(ch: char) {
     flush_cursor_location(x, y);
 }
 
+/// Move the cursor one cell left and erase that cell. Returns false when the
+/// cursor is already at (0, 0).
+pub fn backspace() -> bool {
+    let (x, y) = CURSOR.get();
+    let (x, y) = if x > 0 {
+        (x - 1, y)
+    } else if y > 0 {
+        (VGA_WIDTH - 1, y - 1)
+    } else {
+        return false;
+    };
+
+    put_char_at(x, y, ' ');
+    CURSOR.set(x, y);
+    flush_cursor_location(x, y);
+    true
+}
+
+/// Move the cursor by (dx, dy) cells, clamped to the screen edges.
+pub fn move_cursor(dx: isize, dy: isize) {
+    let (x, y) = CURSOR.get();
+    let x = x.saturating_add_signed(dx).min(VGA_WIDTH - 1);
+    let y = y.saturating_add_signed(dy).min(VGA_HEIGHT - 1);
+    CURSOR.set(x, y);
+    flush_cursor_location(x, y);
+}
+
 /// Move every line up by one and clear the last line.
 fn scroll() {
     for y in 1..VGA_HEIGHT {
