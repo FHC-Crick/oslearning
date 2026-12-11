@@ -42,5 +42,12 @@ pub extern "C" fn main() {
 #[panic_handler]
 fn panic_handler(info: &core::panic::PanicInfo) -> ! {
     println!("{}", info);
-    loop {}
+
+    // Triple fault on panic so QEMU (-no-reboot) exits. Reading a bad address
+    // only recurses into the double-fault handler, so invalidate the IDT and
+    // raise an interrupt instead: every delivery fails until the CPU resets.
+    let null_idt = [0u8; 10];
+    unsafe {
+        core::arch::asm!("lidt [{}]", "int3", in(reg) &null_idt, options(noreturn));
+    }
 }

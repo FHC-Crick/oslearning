@@ -71,5 +71,6 @@ dd if=build/boot/mbr.bin of="$img" bs=512 conv=notrunc,sync seek=0 2>/dev/null
 dd if=build/boot/bl.bin of="$img" bs=512 conv=notrunc,sync seek=1 2>/dev/null
 dd if=build/boot/kernel.bin of="$img" bs=512 conv=notrunc,sync seek="$kernel_lba" 2>/dev/null
 
-exec qemu-system-x86_64 -m 512 -serial mon:stdio -vga std \
+# -no-reboot: exit on triple fault instead of looping through the BIOS reset.
+exec qemu-system-x86_64 -m 512 -serial mon:stdio -vga std -no-reboot \
     -drive file="$img",format=raw,if=ide "$@"
