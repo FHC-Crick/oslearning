@@ -1,4 +1,5 @@
 pub mod display;
+pub mod keyboard;
 
 pub unsafe fn inb(port: u16) -> u8 {
     let value: u8;
