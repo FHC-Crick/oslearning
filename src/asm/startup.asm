@@ -147,6 +147,12 @@ long_mode_entry:
      * away; the low physical stack below would no longer be mapped. */
     mov rsp, qword ptr [rip + stack_top_virt_ptr]
 
+    /* The 32-bit setup loaded GDTR with the GDT's physical base, which the
+     * identity map covered.  Interrupt delivery reads the code-segment
+     * descriptor through GDTR, so repoint it at the direct-map alias before
+     * the identity map is dropped. */
+    lgdt [rip + gdtr64]
+
     /* Drop the temporary identity map.  Only the trampoline used it. */
     call drop_temp_identities_map
     call print_banner_64
@@ -286,6 +292,13 @@ return_from_rust_msg:
 .align 8
 stack_top_virt_ptr:
     .quad stack_top_virt
+
+/* Same GDT as `boot_gdtr`, but based in the direct map so it stays valid
+ * after the identity map is dropped. */
+.align 8
+gdtr64:
+    .word gdt_end - gdt - 1
+    .quad gdt + 0xFFFF800000000000
 
 /* Four page-table pages, contiguous and page aligned. */
 .section .boot.bss, "aw", @nobits
