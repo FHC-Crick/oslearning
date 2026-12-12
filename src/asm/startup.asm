@@ -8,6 +8,8 @@ _start:
     cli
     cld
 
+    /* EBX holds the boot info physical address from the loader.  Every
+     * helper below must preserve it until long_mode_entry forwards it. */
     mov esp, offset stack_phys_top
 
     call clear_screen
@@ -92,7 +94,7 @@ setup_paging:
 
     /* PTE 0 stays zero: the guard page.  The stack body starts at PTE 1. */
     lea edx, [stack_phys_bottom]
-    lea ebx, [stack_phys_top]
+    lea ebp, [stack_phys_top]      /* keep EBX (boot info address) intact */
     mov ecx, 1
 .Lmap_stack:
     mov eax, edx
@@ -101,7 +103,7 @@ setup_paging:
     mov dword ptr [pt_stack + ecx * 8 + 4], 0
     add edx, 4096
     inc ecx
-    cmp edx, ebx
+    cmp edx, ebp
     jb .Lmap_stack
     ret
 
@@ -147,10 +149,9 @@ long_mode_entry:
      * away; the low physical stack below would no longer be mapped. */
     mov rsp, qword ptr [rip + stack_top_virt_ptr]
 
-    /* The 32-bit setup loaded GDTR with the GDT's physical base, which the
-     * identity map covered.  Interrupt delivery reads the code-segment
-     * descriptor through GDTR, so repoint it at the direct-map alias before
-     * the identity map is dropped. */
+    /* The 32-bit path loaded GDTR with the GDT's physical base, which is
+     * only reachable through the identity map.  Point it at the direct-map
+     * alias: interrupt delivery re-reads the GDT through that base. */
     lgdt [rip + gdtr64]
 
     /* Drop the temporary identity map.  Only the trampoline used it. */
@@ -165,6 +166,8 @@ long_mode_entry:
     lea rsi, [rip + enter_rust_msg]
     call serial_puts
 
+    /* Pass the boot info physical address (still in EBX) to main(). */
+    mov edi, ebx
     call main
 
     /* Reaching this point means Rust returned normally. */
@@ -293,8 +296,9 @@ return_from_rust_msg:
 stack_top_virt_ptr:
     .quad stack_top_virt
 
-/* Same GDT as `boot_gdtr`, but based in the direct map so it stays valid
- * after the identity map is dropped. */
+/* Long-mode GDTR: same GDT descriptors, base moved to the direct-map alias
+ * that survives dropping the identity map.  The literal must match
+ * HIGH_BASE in linker.ld. */
 .align 8
 gdtr64:
     .word gdt_end - gdt - 1

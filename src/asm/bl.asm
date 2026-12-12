@@ -19,6 +19,24 @@
 .equ KERNEL_SECTORS, 256
 .endif
 
+/* Boot information handed to the kernel.  The loader reserves this many
+ * bytes after its code and writes a length-prefixed blob:
+ *   [0..1] u16 payload length, [2] u8 E820 entry count, [3] reserved,
+ *   [4..] entries.  The reserved byte keeps the records 4-byte aligned, as
+ * some BIOSes write the E820 output with aligned stores.
+ * Each entry is the 24-byte INT 15h AX=E820h record (base, length, type,
+ * ACPI attributes).  This lives in .bss, so growing it costs RAM, not
+ * loader sectors.  Parsing belongs to Rust. */
+.equ BOOT_INFO_SIZE, 2048
+.equ E820_ENTRY_SIZE, 24
+.equ BOOT_INFO_HEADER, 4
+/* 85 * 24 + 4 = 2044 <= 2048.  GAS has no integer division in .equ, so the
+ * product below is the guard that keeps this in step with BOOT_INFO_SIZE. */
+.equ E820_MAX_ENTRIES, 85
+.if E820_MAX_ENTRIES * E820_ENTRY_SIZE + BOOT_INFO_HEADER > BOOT_INFO_SIZE
+.error "E820 entries do not fit in BOOT_INFO_SIZE"
+.endif
+
 /* Primary ATA channel (I/O ports 0x1f0-0x1f7), master drive, 28-bit LBA.
  * shortcut: only the primary master is probed; another controller or the
  * slave drive needs a different base port / drive-select bit. */
@@ -37,6 +55,7 @@
 
 bl_entry:
     cld
+    call query_memory               /* must run while still in real mode */
     call print_banner
     call enable_a20                 /* the kernel and its page tables live >1MiB */
     call setup_gdt
@@ -47,6 +66,64 @@ bl_entry:
     .byte 0x66, 0xea            /* ljmp dword ptr CODE_SEG:code32_entry */
     .long code32_entry
     .word CODE_SEG
+
+/* Query the full physical memory map with INT 15h AX=E820h and store the
+ * 24-byte records in boot_info.  The BIOS may clobber segment registers,
+ * so DS/ES are reloaded after every call.  The write cursor is derived
+ * from the entry count instead of trusting DI to survive the call. */
+query_memory:
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+
+    /* Clear the area so unused bytes and short (20-byte) records come out
+       zero-filled. */
+    mov di, offset boot_info
+    mov cx, BOOT_INFO_SIZE
+    xor al, al
+    rep stosb
+
+    xor ebx, ebx                    /* continuation value: 0 starts the walk */
+.Le820_next:
+    cmp byte ptr [boot_info + 2], E820_MAX_ENTRIES
+    jae .Le820_done
+
+    movzx ax, byte ptr [boot_info + 2]
+    imul ax, ax, E820_ENTRY_SIZE
+    mov di, offset boot_info + BOOT_INFO_HEADER
+    add di, ax                      /* ES:DI = next free entry */
+
+    mov eax, 0xe820
+    mov edx, 0x534d4150             /* 'SMAP' */
+    mov ecx, E820_ENTRY_SIZE
+    int 0x15
+
+    /* Save the results before touching the segments again. */
+    pushf
+    push eax
+    push ebx
+    xor ax, ax
+    mov ds, ax
+    mov es, ax
+    pop ebx
+    pop eax
+    popf
+
+    jc .Le820_done                  /* CF: end of map or unsupported */
+    cmp eax, 0x534d4150             /* EAX must echo 'SMAP' on success */
+    jne .Le820_done
+
+    inc byte ptr [boot_info + 2]
+    test ebx, ebx
+    jnz .Le820_next
+
+.Le820_done:
+    /* Payload length = header + one record per valid entry. */
+    movzx ax, byte ptr [boot_info + 2]
+    imul ax, ax, E820_ENTRY_SIZE
+    add ax, BOOT_INFO_HEADER
+    mov word ptr [boot_info], ax
+    ret
 
 print_banner:
     mov ax, VIDEO_SEGMENT
@@ -120,6 +197,8 @@ code32_entry:
     dec ebx
     jnz .Lload_sector
 
+    /* Hand the boot info physical address to the kernel in EBX. */
+    mov ebx, offset boot_info
     jmp KERNEL_ORIGIN
 
 /* Wait until the drive clears BSY.  Times out instead of hanging when no
@@ -198,3 +277,10 @@ ata_error:
     cli
     hlt
     jmp .Lhalt
+
+/* Boot information area reserved for the kernel.  It sits after the loader
+ * text; the loader writes every byte the kernel later reads. */
+.section .bss
+.balign 16
+boot_info:
+    .skip BOOT_INFO_SIZE
