@@ -31,7 +31,6 @@ impl IrqNums {
     }
 }
 
-
 static IDT: LazyLock<InterruptDescriptorTable> = LazyLock::new(|| {
     let mut idt = InterruptDescriptorTable::new();
     idt.breakpoint.set_handler_fn(exceptions::on_breakpoint);

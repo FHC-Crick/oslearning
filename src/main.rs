@@ -2,18 +2,27 @@
 #![no_main]
 #![feature(abi_x86_interrupt)]
 
+use spin::Once;
+use x86_64::PhysAddr;
+
 use crate::dev::{display::vga, keyboard::Key};
 
+mod bootinfo;
 mod dev;
+mod mem;
 mod print;
 mod traps;
+
+pub static BOOT_INFO_PHYS: Once<PhysAddr> = Once::new();
 
 core::arch::global_asm!(include_str!("asm/startup.asm"));
 
 #[unsafe(no_mangle)]
-pub extern "C" fn main() {
+pub extern "C" fn main(boot_info_phys: u64) {
+    BOOT_INFO_PHYS.call_once(|| PhysAddr::new(boot_info_phys));
     vga::init();
     traps::init();
+    mem::init();
 
     x86_64::instructions::interrupts::enable();
 

@@ -1,6 +1,5 @@
-use spin::Mutex;
 use pc_keyboard::{DecodedKey, HandleControl, KeyCode, PS2Keyboard, ScancodeSet1, layouts};
-
+use spin::Mutex;
 
 pub static KEYBOARD_RX_QUEUE_SIZE: usize = 64;
 pub static KEYBOARD_RX_QUEUE: Mutex<heapless::Deque<u8, KEYBOARD_RX_QUEUE_SIZE>> =
