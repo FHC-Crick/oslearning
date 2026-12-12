@@ -42,12 +42,14 @@ SECTIONS
     .data : AT(ADDR(.data) - KERNEL_BASE) ALIGN(16)
     {
         *(.got .got.*)
+        *(.ldata .ldata.*)
         *(.data.rel.ro .data.rel.ro.*)
         *(.data .data.*)
     }
 
     .bss : AT(ADDR(.bss) - KERNEL_BASE) ALIGN(4096)
     {
+        *(.lbss .lbss.*)
         *(.bss .bss.*)
         *(COMMON)
 
@@ -65,6 +67,8 @@ SECTIONS
     stack_phys_bottom = stack_bottom - KERNEL_BASE;
     stack_phys_top    = stack_top - KERNEL_BASE;
     stack_top_virt    = STACK_VA + stack_size;
+
+    kernel_end = .;
 
     ASSERT((stack_bottom & 0xFFF) == 0, "stack_bottom is not page aligned")
     ASSERT((stack_size & 0xFFF) == 0, "stack size is not a page multiple")
