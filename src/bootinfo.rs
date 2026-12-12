@@ -28,6 +28,7 @@ impl MemoryRegionType {
 }
 
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct MemoryRegion {
     start: u64,
     size: u64,
@@ -67,6 +68,18 @@ impl MemoryRegion {
             MemoryRegionType::Unknown(_) => None,
             _ => Some(ret),
         }
+    }
+
+    pub fn start(&self) -> u64 {
+        self.start
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn typ(&self) -> MemoryRegionType {
+        self.typ
     }
 }
 

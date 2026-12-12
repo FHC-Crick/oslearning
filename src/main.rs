@@ -7,6 +7,8 @@ use x86_64::PhysAddr;
 
 use crate::dev::{display::vga, keyboard::Key};
 
+extern crate alloc;
+
 mod bootinfo;
 mod dev;
 mod mem;
