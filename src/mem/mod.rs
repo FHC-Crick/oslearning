@@ -8,6 +8,7 @@ use crate::{
 
 pub mod bitmap;
 pub mod phys;
+pub mod virt;
 
 /// Physical base of the direct map (`HIGH_BASE` in linker.ld).
 pub const DIRECT_MAP_BASE: u64 = 0xFFFF_8000_0000_0000;
@@ -25,6 +26,7 @@ pub fn init() {
     parse_mem_info();
     phys::framealloc::init();
     phys::heap::init();
+    virt::init();
 }
 
 fn parse_mem_info() {

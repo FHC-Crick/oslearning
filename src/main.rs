@@ -30,6 +30,22 @@ pub extern "C" fn main(boot_info_phys: u64) {
 
     println!("Hello world is back!");
 
+    // First touch of a reserved vmalloc page faults; the handler maps a fresh
+    // zeroed frame, then the retried write succeeds.
+    let va = mem::virt::framealloc::alloc_frames(2).expect("vmalloc allocation failed");
+    unsafe { core::ptr::write_bytes(va.as_mut_ptr::<u8>(), 0xAA, 2 * 4096) };
+    assert_eq!(unsafe { *va.as_ptr::<u8>() }, 0xAA);
+    println!("vmalloc lazy mapping ok at {va:?}");
+
+    // Freeing unmaps the faulted-in pages and returns the range to the pool;
+    // the next allocation reuses it and lazily maps again.
+    mem::virt::framealloc::free_frames(va, 2).expect("vmalloc free failed");
+    assert!(mem::virt::framealloc::free_frames(va, 2).is_none());
+    assert_eq!(mem::virt::framealloc::alloc_frames(2), Some(va));
+    unsafe { core::ptr::write_bytes(va.as_mut_ptr::<u8>(), 0x55, 2 * 4096) };
+    assert_eq!(unsafe { *va.as_ptr::<u8>() }, 0x55);
+    println!("vmalloc free and reuse ok at {va:?}");
+
     loop {
         let sc = x86_64::instructions::interrupts::without_interrupts(|| {
             dev::keyboard::KEYBOARD_RX_QUEUE.lock().pop_front()

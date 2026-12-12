@@ -57,9 +57,9 @@ pub fn init() {
     *PHYS_FRAME_ALLOCATOR.lock() = Some(unsafe { PhysFrameAllocator::new(start, end) });
 }
 
-/// Allocates `n` contiguous fresh (zeroed) frames. The frames are returned on
-/// drop of the wrapper; use `Deref` to reach the underlying range.
-pub fn alloc_frames(n: usize) -> Option<RaiiPhysFrameRange> {
+/// Allocates `n` contiguous fresh (zeroed) frames that are never freed. Used
+/// for frames the kernel keeps forever, such as page tables.
+pub fn alloc_frames_raw(n: usize) -> Option<PhysFrameRange> {
     PHYS_FRAME_ALLOCATOR.lock().as_mut().and_then(|fa| {
         let len = fa.frames.len();
         if n == 0 || n > len {
@@ -80,15 +80,19 @@ pub fn alloc_frames(n: usize) -> Option<RaiiPhysFrameRange> {
             )
         };
         let start = PhysFrame::containing_address(addr);
-        Some(RaiiPhysFrameRange {
-            inner: PhysFrame::range(start, start + n as u64),
-        })
+        Some(PhysFrame::range(start, start + n as u64))
     })
+}
+
+/// Allocates `n` contiguous fresh (zeroed) frames. The frames are returned on
+/// drop of the wrapper; use `Deref` to reach the underlying range.
+pub fn alloc_frames(n: usize) -> Option<RaiiPhysFrameRange> {
+    alloc_frames_raw(n).map(|inner| RaiiPhysFrameRange { inner })
 }
 
 /// Frees `n` frames starting at `first`. Fails for a frame outside the managed
 /// range or one that is already free.
-fn dealloc_frames(first: PhysFrame, n: usize) -> Option<()> {
+pub fn dealloc_frames(first: PhysFrame, n: usize) -> Option<()> {
     PHYS_FRAME_ALLOCATOR.lock().as_mut().and_then(|fa| {
         let first_addr = first.start_address();
         if n == 0 || first_addr < fa.start {
