@@ -5,7 +5,7 @@
 use spin::Once;
 use x86_64::PhysAddr;
 
-use crate::dev::{display::vga, keyboard::Key};
+use crate::{dev::{display::vga, keyboard::Key}, task::TaskArgs};
 
 extern crate alloc;
 
@@ -14,38 +14,29 @@ mod dev;
 mod mem;
 mod print;
 mod traps;
+mod task;
 
 pub static BOOT_INFO_PHYS: Once<PhysAddr> = Once::new();
 
 core::arch::global_asm!(include_str!("asm/startup.asm"));
 
-#[unsafe(no_mangle)]
-pub extern "C" fn main(boot_info_phys: u64) {
-    BOOT_INFO_PHYS.call_once(|| PhysAddr::new(boot_info_phys));
-    vga::init();
-    traps::init();
-    mem::init();
+fn task1(args: TaskArgs) -> ! {
+    loop {
+        println!("{}", args[0]);
+        for _ in 0..10000000 {}
+        task::sched::yield_now();
+    }
+}
 
-    x86_64::instructions::interrupts::enable();
+fn task2(args: TaskArgs) -> ! {
+    loop {
+        println!("{}", args[0]);
+        for _ in 0..10000000 {}
+        task::sched::yield_now();
+    }
+}
 
-    println!("Hello world is back!");
-
-    // First touch of a reserved vmalloc page faults; the handler maps a fresh
-    // zeroed frame, then the retried write succeeds.
-    let va = mem::virt::framealloc::alloc_frames(2).expect("vmalloc allocation failed");
-    unsafe { core::ptr::write_bytes(va.as_mut_ptr::<u8>(), 0xAA, 2 * 4096) };
-    assert_eq!(unsafe { *va.as_ptr::<u8>() }, 0xAA);
-    println!("vmalloc lazy mapping ok at {va:?}");
-
-    // Freeing unmaps the faulted-in pages and returns the range to the pool;
-    // the next allocation reuses it and lazily maps again.
-    mem::virt::framealloc::free_frames(va, 2).expect("vmalloc free failed");
-    assert!(mem::virt::framealloc::free_frames(va, 2).is_none());
-    assert_eq!(mem::virt::framealloc::alloc_frames(2), Some(va));
-    unsafe { core::ptr::write_bytes(va.as_mut_ptr::<u8>(), 0x55, 2 * 4096) };
-    assert_eq!(unsafe { *va.as_ptr::<u8>() }, 0x55);
-    println!("vmalloc free and reuse ok at {va:?}");
-
+fn keyboard_task(_args: TaskArgs) -> ! {
     loop {
         let sc = x86_64::instructions::interrupts::without_interrupts(|| {
             dev::keyboard::KEYBOARD_RX_QUEUE.lock().pop_front()
@@ -61,9 +52,25 @@ pub extern "C" fn main(boot_info_phys: u64) {
                 None => {}
             }
         } else {
-            x86_64::instructions::hlt();
+            task::sched::yield_now();
         }
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn main(boot_info_phys: u64) {
+    BOOT_INFO_PHYS.call_once(|| PhysAddr::new(boot_info_phys));
+    vga::init();
+    traps::init();
+    mem::init();
+
+    task::spawn(task1, &["task1"]);
+    task::spawn(task2, &["task2"]);
+    task::spawn(keyboard_task, &[]);
+
+    x86_64::instructions::interrupts::enable();
+
+    task::sched::start_scheduler();
 }
 
 #[panic_handler]
