@@ -27,45 +27,6 @@ impl VirtFrameAllocator {
             guards: Vec::new(),
         }
     }
-
-    /// Reserves `n` pages and returns the address of the first usable one. The
-    /// page right before it is a guard page. Nothing is mapped here.
-    pub fn alloc(&mut self, n: usize) -> Option<VirtAddr> {
-        if n == 0 {
-            return None;
-        }
-        let total = n.checked_add(1)?;
-        let len = self.frames.len();
-        if total > len {
-            return None;
-        }
-
-        let first = (0..=len - total)
-            .find(|&i| (i..i + total).all(|idx| self.frames.get_bit(idx) == Some(false)))?;
-        self.frames.set_range(first, total)?;
-        self.guards.push((first, total));
-
-        Some(self.start + ((first + 1) * PAGE_SIZE_4KIB as usize) as u64)
-    }
-
-    /// Releases a range previously returned by [`Self::alloc`]. The guard page
-    /// must still be reserved and `n` must match the allocation.
-    pub fn free(&mut self, va: VirtAddr, n: usize) -> Option<()> {
-        if n == 0 || va.as_u64() % PAGE_SIZE_4KIB != 0 {
-            return None;
-        }
-        let first = (va.as_u64().checked_sub(self.start.as_u64())? / PAGE_SIZE_4KIB) as usize;
-        let first = first.checked_sub(1)?;
-        let total = n.checked_add(1)?;
-
-        let pos = self
-            .guards
-            .iter()
-            .position(|&(start, len)| start == first && len == total)?;
-        self.frames.clear_range(first, total)?;
-        self.guards.swap_remove(pos);
-        Some(())
-    }
 }
 
 pub static VIRT_FRAME_ALLOCATOR: spin::Mutex<Option<VirtFrameAllocator>> = spin::Mutex::new(None);
@@ -74,17 +35,49 @@ pub fn init() {
     *VIRT_FRAME_ALLOCATOR.lock() = Some(VirtFrameAllocator::new(VMALLOC_ZONE_START, VMALLOC_ZONE_END));
 }
 
-/// Reserves `n` virtual pages in the vmalloc pool. No physical frame is
-/// touched until the memory is first accessed.
+/// Reserves `n` virtual pages in the vmalloc pool and returns the address of
+/// the first usable one; the page right before it is a guard page. No physical
+/// frame is touched until the memory is first accessed.
 pub fn alloc_frames(n: usize) -> Option<VirtAddr> {
-    VIRT_FRAME_ALLOCATOR.lock().as_mut()?.alloc(n)
+    VIRT_FRAME_ALLOCATOR.lock().as_mut().and_then(|fa| {
+        if n == 0 {
+            return None;
+        }
+        let total = n.checked_add(1)?;
+        let len = fa.frames.len();
+        if total > len {
+            return None;
+        }
+
+        let first = (0..=len - total)
+            .find(|&i| (i..i + total).all(|idx| fa.frames.get_bit(idx) == Some(false)))?;
+        fa.frames.set_range(first, total)?;
+        fa.guards.push((first, total));
+
+        Some(fa.start + ((first + 1) * PAGE_SIZE_4KIB as usize) as u64)
+    })
 }
 
 /// Releases a range reserved by [`alloc_frames`], unmapping the pages that were
 /// faulted in and returning their frames to the physical allocator. Pages never
 /// touched have nothing to undo.
-pub fn free_frames(va: VirtAddr, n: usize) -> Option<()> {
-    VIRT_FRAME_ALLOCATOR.lock().as_mut()?.free(va, n)?;
+pub fn dealloc_frames(va: VirtAddr, n: usize) -> Option<()> {
+    VIRT_FRAME_ALLOCATOR.lock().as_mut().and_then(|fa| {
+        if n == 0 || va.as_u64() % PAGE_SIZE_4KIB != 0 {
+            return None;
+        }
+        let first = (va.as_u64().checked_sub(fa.start.as_u64())? / PAGE_SIZE_4KIB) as usize;
+        let first = first.checked_sub(1)?;
+        let total = n.checked_add(1)?;
+
+        let pos = fa
+            .guards
+            .iter()
+            .position(|&(start, len)| start == first && len == total)?;
+        fa.frames.clear_range(first, total)?;
+        fa.guards.swap_remove(pos);
+        Some(())
+    })?;
 
     for i in 0..n {
         let page_va = va + (i * PAGE_SIZE_4KIB as usize) as u64;

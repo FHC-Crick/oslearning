@@ -9,8 +9,8 @@ pub mod context;
 pub mod sched;
 pub mod idle;
 
-pub static TASK_ARGS_MAX_LEN: usize = 32;
-pub static TASK_ARGS_MAX_CNT: usize = 8;
+pub const TASK_ARGS_MAX_LEN: usize = 32;
+pub const TASK_ARGS_MAX_CNT: usize = 8;
 
 pub const TASK_STACK_FRAMES: usize = 4;
 
@@ -72,7 +72,7 @@ impl core::fmt::Debug for Task {
 
 impl Drop for Task {
     fn drop(&mut self) {
-        framealloc::free_frames(self.kernel_stack, TASK_STACK_FRAMES + TASK_STACK_SLACK_FRAMES)
+        framealloc::dealloc_frames(self.kernel_stack, TASK_STACK_FRAMES + TASK_STACK_SLACK_FRAMES)
             .expect("task: failed to free its kernel stack");
     }
 }
