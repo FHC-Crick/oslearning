@@ -63,13 +63,14 @@ pub extern "C" fn main(boot_info_phys: u64) {
     vga::init();
     traps::init();
     mem::init();
+    dev::timer::init();
 
     task::spawn(task1, &["task1"]);
     task::spawn(task2, &["task2"]);
     task::spawn(keyboard_task, &[]);
 
-    x86_64::instructions::interrupts::enable();
-
+    // Interrupts stay off until the first task's popfq: the boot context has
+    // no TCB for `current_task` to find, so a timer tick here would crash.
     task::sched::start_scheduler();
 }
 

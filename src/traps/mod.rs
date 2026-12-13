@@ -22,6 +22,7 @@ static mut DOUBLE_FAULT_STACK: [u8; DOUBLE_FAULT_STACK_SIZE] = [0; DOUBLE_FAULT_
 #[repr(u8)]
 #[derive(Debug, Clone, Copy)]
 pub enum IrqNums {
+    Timer = 32,
     Keyboard = 33,
 }
 
@@ -40,6 +41,7 @@ static IDT: LazyLock<InterruptDescriptorTable> = LazyLock::new(|| {
             .set_handler_fn(exceptions::on_double_fault)
             .set_stack_index(DOUBLE_FAULT_STACK_IDX as u16)
     };
+    idt[IrqNums::Timer.as_u8()].set_handler_fn(interrupts::on_timer_interrupt);
     idt[IrqNums::Keyboard.as_u8()].set_handler_fn(interrupts::on_keyboard_interrupt);
     idt
 });

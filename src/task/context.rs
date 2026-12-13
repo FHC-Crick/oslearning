@@ -22,14 +22,20 @@ impl TaskContext {
     /// Build a context that starts executing `entry` on the stack ending at
     /// `stack_top`.
     pub fn new(stack_top: VirtAddr, entry: extern "C" fn() -> !) -> Self {
-        // switch_context pops six callee-saved registers before `ret`, so the
-        // entry address sits right below the top and rsp starts under it at
-        // stack_top - 56, which makes rsp = stack_top - 8 after `ret` (the
-        // SysV state of a just-called function).
-        const SAVED_REGS: u64 = 6; // must match the pop list in switch_context
+        // switch_context pops rflags + six callee-saved registers before
+        // `ret`, so the entry address sits right below the top and rsp starts
+        // under the saved slots.
+        const SAVED_SLOTS: u64 = 7; // must match the pop list in switch_context
         let return_slot = stack_top - 8;
         unsafe { return_slot.as_mut_ptr::<u64>().write(entry as usize as u64) };
-        let rsp = stack_top - 8 - SAVED_REGS * 8;
+
+        // IF=1 plus the always-set bit 1: the first task starts with
+        // interrupts on, which is what delivers the pending timer tick.
+        let rflags_slot = stack_top - 16;
+        unsafe { rflags_slot.as_mut_ptr::<u64>().write(0x202) };
+
+        // `ret` reads one slot above the SAVED_SLOTS it pops.
+        let rsp = stack_top - 8 - SAVED_SLOTS * 8;
         Self { rsp: rsp.as_u64() }
     }
 }

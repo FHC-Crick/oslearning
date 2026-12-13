@@ -23,12 +23,14 @@ pub fn yield_now() {
     let cur = current_task();
 
     // Re-lock only around queue bookkeeping: the spin lock must not stay held
-    // across the switch, or the next task would find it locked forever.
-    let next = {
+    // across the switch, or the next task would find it locked forever. IF is
+    // cleared while the lock is held so a timer tick cannot re-enter
+    // `yield_now` on this core and spin on the same lock.
+    let next = x86_64::instructions::interrupts::without_interrupts(|| {
         let mut queue = TASK_READY_QUEUE.lock();
         queue.push(TaskPtr(cur));
         queue.remove(0).0
-    };
+    });
 
     // SAFETY: `cur` was just moved into the ready queue, so its context stays
     // alive; `next` was taken out of the queue and is this task's until it
@@ -61,11 +63,15 @@ pub(crate) extern "C" fn task_entry_trampoline() -> ! {
     (task.entry)(task.args.clone())
 }
 
-/// Save callee-saved registers on the old stack, swap stacks, restore.
+/// Save rflags and callee-saved registers on the old stack, swap stacks,
+/// restore. RFLAGS matters because tasks are switched from an IRQ handler
+/// (IF clear); without restoring it the resumed task would run with
+/// interrupts off.
 #[unsafe(naked)]
 extern "C" fn switch_context(_old: *mut TaskContext, _new: *const TaskContext) {
     core::arch::naked_asm!(
         // rdi = old, rsi = new.
+        "pushfq",
         "push rbx",
         "push rbp",
         "push r12",
@@ -80,6 +86,7 @@ extern "C" fn switch_context(_old: *mut TaskContext, _new: *const TaskContext) {
         "pop r12",
         "pop rbp",
         "pop rbx",
+        "popfq",
         "ret",
     );
 }
