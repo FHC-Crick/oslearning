@@ -12,9 +12,10 @@ pub extern "x86-interrupt" fn on_timer_interrupt(_frame: InterruptStackFrame) {
             .notify_end_of_interrupt(IrqNums::Timer.as_u8())
     };
 
-    // Time slice over: round-robin from the interrupt context. The IRQ gate
-    // leaves IF clear, and `yield_now` keeps it clear while touching the ready
-    // queue, so this handler cannot nest on itself mid-switch.
+    // Wake expired delays, then round-robin from the interrupt context. The
+    // IRQ gate leaves IF clear, and `yield_now` keeps it clear while touching
+    // the ready queue, so this handler cannot nest on itself mid-switch.
+    crate::task::sched::on_timer_tick();
     crate::task::sched::yield_now();
 }
 

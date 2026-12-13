@@ -23,16 +23,14 @@ core::arch::global_asm!(include_str!("asm/startup.asm"));
 fn task1(args: TaskArgs) -> ! {
     loop {
         println!("{}", args[0]);
-        for _ in 0..10000000 {}
-        task::sched::yield_now();
+        task::sched::delay(100);
     }
 }
 
 fn task2(args: TaskArgs) -> ! {
     loop {
         println!("{}", args[0]);
-        for _ in 0..10000000 {}
-        task::sched::yield_now();
+        task::sched::delay(150);
     }
 }
 
@@ -52,7 +50,7 @@ fn keyboard_task(_args: TaskArgs) -> ! {
                 None => {}
             }
         } else {
-            task::sched::yield_now();
+            task::sched::delay(1);
         }
     }
 }
@@ -68,6 +66,7 @@ pub extern "C" fn main(boot_info_phys: u64) {
     task::spawn(task1, &["task1"]);
     task::spawn(task2, &["task2"]);
     task::spawn(keyboard_task, &[]);
+    task::idle::init();
 
     // Interrupts stay off until the first task's popfq: the boot context has
     // no TCB for `current_task` to find, so a timer tick here would crash.

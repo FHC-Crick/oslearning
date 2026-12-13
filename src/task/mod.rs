@@ -7,6 +7,7 @@ use crate::task::{context::TaskContext, sched::TASK_READY_QUEUE};
 
 pub mod context;
 pub mod sched;
+pub mod idle;
 
 pub static TASK_ARGS_MAX_LEN: usize = 32;
 pub static TASK_ARGS_MAX_CNT: usize = 8;
@@ -56,6 +57,8 @@ pub struct Task {
     entry: TaskEntry,
     args: TaskArgs,
     context: TaskContext,
+    /// Ticks left before the task leaves the delayed queue; 0 when not timed.
+    ticks_to_delay: u64,
 }
 
 impl Task {
@@ -78,6 +81,7 @@ impl Task {
             entry,
             args: TaskArgs::new(args),
             context: TaskContext::new(stack_top, sched::task_entry_trampoline),
+            ticks_to_delay: 0,
         };
         let tcb = base.as_mut_ptr::<Task>();
         unsafe { tcb.write(task) };
