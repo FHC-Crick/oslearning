@@ -2,7 +2,7 @@ use core::sync::atomic::Ordering;
 
 use alloc::vec::Vec;
 
-use crate::task::{Task, TASK_STACK_SIZE, context::TaskContext, idle::IDLE_TASK};
+use crate::{println, task::{TASK_STACK_SIZE, Task, context::TaskContext, idle::IDLE_TASK}};
 
 /// Raw task pointers in the ready queue. `*mut Task` is `!Send`, but the queue
 /// is only touched on a single core, never concurrently from two CPU threads.
@@ -12,6 +12,8 @@ unsafe impl Send for TaskPtr {}
 
 pub(super) static TASK_READY_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
 static TASK_DELAYED_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
+static TASK_PARKED_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
+static TASK_EXITED_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
 
 /// The TCB sits at the base of the task's power-of-two aligned kernel stack,
 /// so masking `rsp` yields its address directly.
@@ -84,6 +86,92 @@ pub fn delay(ticks: u64) {
     // SAFETY: `cur` is alive in the delayed queue; `next` came out of the
     // ready queue (or is idle) and owns the CPU until it yields.
     unsafe { switch_context(&mut (*cur).context, &(*next).context) };
+}
+
+/// Block the current task until someone calls `unpark` on it.
+#[allow(dead_code)]
+pub fn park() {
+    let cur = current_task();
+    let idle = IDLE_TASK.load(Ordering::Relaxed);
+    assert!(!idle.is_null(), "park called before init_idle");
+    assert!(cur != idle, "the idle task cannot park");
+
+    let next = x86_64::instructions::interrupts::without_interrupts(|| {
+        TASK_PARKED_QUEUE.lock().push(TaskPtr(cur));
+
+        let mut queue = TASK_READY_QUEUE.lock();
+        if queue.is_empty() {
+            idle
+        } else {
+            queue.remove(0).0
+        }
+    });
+
+    // SAFETY: `cur` is alive in the parked queue; `next` came out of the ready
+    // queue (or is idle) and owns the CPU until it yields.
+    unsafe { switch_context(&mut (*cur).context, &(*next).context) };
+}
+
+/// Wake a parked task; a no-op if it is not currently parked.
+#[allow(dead_code)]
+pub fn unpark(task: *mut Task) {
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        let mut parked = TASK_PARKED_QUEUE.lock();
+        if let Some(pos) = parked.iter().position(|t| t.0 == task) {
+            let task = parked.swap_remove(pos);
+            TASK_READY_QUEUE.lock().push(task);
+        }
+    });
+}
+
+/// Terminate the current task with `status`, then schedule another task. Never
+/// returns: the exited task stays out of the ready queue and is reclaimed
+/// later by `reclaim_all_exited_tasks`.
+pub fn exit(status: u8) -> ! {
+    let cur = current_task();
+    let idle = IDLE_TASK.load(Ordering::Relaxed);
+    assert!(!idle.is_null(), "exit called before init_idle");
+    assert!(cur != idle, "the idle task cannot exit");
+
+    let next = x86_64::instructions::interrupts::without_interrupts(|| {
+        unsafe { (*cur).exit_status = status };
+        TASK_EXITED_QUEUE.lock().push(TaskPtr(cur));
+
+        let mut queue = TASK_READY_QUEUE.lock();
+        if queue.is_empty() {
+            idle
+        } else {
+            queue.remove(0).0
+        }
+    });
+
+    // SAFETY: `cur` is alive in the exited queue; `next` came out of the ready
+    // queue (or is idle) and owns the CPU until it yields.
+    unsafe { switch_context(&mut (*cur).context, &(*next).context) };
+    unreachable!("an exited task was resumed");
+}
+
+/// Drop every task in the exited queue, freeing its kernel stack.
+pub fn reclaim_all_exited_tasks() {
+    loop {
+        let task = x86_64::instructions::interrupts::without_interrupts(|| {
+            let mut queue = TASK_EXITED_QUEUE.lock();
+            if queue.is_empty() {
+                None
+            } else {
+                Some(queue.remove(0).0)
+            }
+        });
+
+        let Some(task) = task else { break };
+        // Move the TCB onto our stack before dropping: `Drop` frees the pages
+        // it currently lives on, and the drop glue must not touch them after.
+        // SAFETY: exited tasks are never scheduled again, so nobody else reads
+        // this TCB.
+        let task = unsafe { core::ptr::read(task) };
+        println!("task: reclaimed task {:?} with status {}", task, task.exit_status);
+        drop(task);
+    }
 }
 
 /// Age the delayed queue by one tick, moving expired tasks to the ready queue.

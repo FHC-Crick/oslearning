@@ -21,21 +21,25 @@ pub static BOOT_INFO_PHYS: Once<PhysAddr> = Once::new();
 core::arch::global_asm!(include_str!("asm/startup.asm"));
 
 fn task1(args: TaskArgs) -> ! {
-    loop {
+    let cnt = args[1].as_str().parse::<usize>().unwrap();
+    for _ in 0..cnt {
         println!("{}", args[0]);
-        task::sched::delay(100);
     }
+    task::sched::exit(0);
 }
 
 fn task2(args: TaskArgs) -> ! {
-    loop {
+    let cnt = args[1].as_str().parse::<usize>().unwrap();
+    for _ in 0..cnt {
         println!("{}", args[0]);
-        task::sched::delay(150);
     }
+    task::sched::exit(67);
 }
 
-fn keyboard_task(_args: TaskArgs) -> ! {
+fn main_task(_args: TaskArgs) -> ! {
     loop {
+        task::sched::reclaim_all_exited_tasks();
+
         let sc = x86_64::instructions::interrupts::without_interrupts(|| {
             dev::keyboard::KEYBOARD_RX_QUEUE.lock().pop_front()
         });
@@ -63,9 +67,9 @@ pub extern "C" fn main(boot_info_phys: u64) {
     mem::init();
     dev::timer::init();
 
-    task::spawn(task1, &["task1"]);
-    task::spawn(task2, &["task2"]);
-    task::spawn(keyboard_task, &[]);
+    task::spawn(task1, &["task1", "5"]);
+    task::spawn(task2, &["task2", "10"]);
+    task::spawn(main_task, &[]);
     task::idle::init();
 
     // Interrupts stay off until the first task's popfq: the boot context has

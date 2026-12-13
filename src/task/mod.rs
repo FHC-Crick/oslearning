@@ -14,6 +14,9 @@ pub static TASK_ARGS_MAX_CNT: usize = 8;
 
 pub const TASK_STACK_FRAMES: usize = 4;
 
+/// Spare pages so the usable base can be aligned up to `TASK_STACK_SIZE`.
+const TASK_STACK_SLACK_FRAMES: usize = 3;
+
 /// Must be a power of two: `current_task` recovers the stack base from `rsp`
 /// by masking these bits off.
 pub const TASK_STACK_SIZE: usize = TASK_STACK_FRAMES * crate::mem::PAGE_SIZE_4KIB as usize;
@@ -47,18 +50,31 @@ impl Index<usize> for TaskArgs {
     }
 }
 
-#[derive(Debug)]
 #[repr(C)]
 pub struct Task {
-    /// Base of the whole frame reservation, kept so the allocation is owned by
-    /// the task. The TCB itself sits at the *aligned* stack base, not here.
-    #[allow(dead_code)]
+    /// Base of the whole frame reservation, kept so `Drop` can release it.
+    /// The TCB itself sits at the *aligned* stack base, not here.
     kernel_stack: VirtAddr,
     entry: TaskEntry,
     args: TaskArgs,
     context: TaskContext,
     /// Ticks left before the task leaves the delayed queue; 0 when not timed.
     ticks_to_delay: u64,
+    /// Status passed to `exit`; 0 until the task exits.
+    exit_status: u8,
+}
+
+impl core::fmt::Debug for Task {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Task: entry {:?}, args {:?}", self.entry, self.args)
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        framealloc::free_frames(self.kernel_stack, TASK_STACK_FRAMES + TASK_STACK_SLACK_FRAMES)
+            .expect("task: failed to free its kernel stack");
+    }
 }
 
 impl Task {
@@ -67,14 +83,19 @@ impl Task {
         assert!(TASK_STACK_SIZE.is_power_of_two());
         assert!(core::mem::size_of::<Task>() <= TASK_STACK_SIZE);
 
-        // The frame allocator is only page aligned, so reserve 3 spare pages
-        // and align the usable base up to a full stack size.
-        let raw = framealloc::alloc_frames(TASK_STACK_FRAMES + 3)
+        // The frame allocator is only page aligned, so reserve spare pages and
+        // align the usable base up to a full stack size.
+        let raw = framealloc::alloc_frames(TASK_STACK_FRAMES + TASK_STACK_SLACK_FRAMES)
             .expect("task: out of virtual frames for a kernel stack");
         let base = VirtAddr::new(
             (raw.as_u64() + (TASK_STACK_SIZE as u64 - 1)) & !(TASK_STACK_SIZE as u64 - 1),
         );
         let stack_top = base + TASK_STACK_SIZE as u64;
+
+        // Pre-fault every stack page. If a task's stack touches a lazy page
+        // while the CPU is pushing an interrupt frame, that push faults again
+        // and double faults before the page-fault handler can ever run.
+        unsafe { core::ptr::write_bytes(base.as_mut_ptr::<u8>(), 0, TASK_STACK_SIZE) };
 
         let task = Task {
             kernel_stack: raw,
@@ -82,6 +103,7 @@ impl Task {
             args: TaskArgs::new(args),
             context: TaskContext::new(stack_top, sched::task_entry_trampoline),
             ticks_to_delay: 0,
+            exit_status: 0,
         };
         let tcb = base.as_mut_ptr::<Task>();
         unsafe { tcb.write(task) };
