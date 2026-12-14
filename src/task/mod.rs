@@ -14,12 +14,11 @@ pub const TASK_ARGS_MAX_CNT: usize = 8;
 
 pub const TASK_STACK_FRAMES: usize = 4;
 
-/// Spare pages so the usable base can be aligned up to `TASK_STACK_SIZE`.
-const TASK_STACK_SLACK_FRAMES: usize = 3;
-
-/// Must be a power of two: `current_task` recovers the stack base from `rsp`
-/// by masking these bits off.
 pub const TASK_STACK_SIZE: usize = TASK_STACK_FRAMES * crate::mem::PAGE_SIZE_4KIB as usize;
+
+/// For stack overflow canary test. The value is `"canary\0\0"` read as 
+/// a little-endian u64.
+pub const STACK_CANARY_MAGIC: u64 = 0x0000_7972_616e_6163;
 
 pub type TaskEntry = fn(args: TaskArgs) -> !;
 
@@ -52,8 +51,8 @@ impl Index<usize> for TaskArgs {
 
 #[repr(C)]
 pub struct Task {
-    /// Base of the whole frame reservation, kept so `Drop` can release it.
-    /// The TCB itself sits at the *aligned* stack base, not here.
+    /// Base of the kernel stack reservation, where the TCB lives; kept so
+    /// `Drop` can release it.
     kernel_stack: VirtAddr,
     entry: TaskEntry,
     args: TaskArgs,
@@ -62,6 +61,9 @@ pub struct Task {
     ticks_to_delay: u64,
     /// Status passed to `exit`; 0 until the task exits.
     exit_status: u8,
+    /// Last on purpose: the stack grows down into the TCB from here, so an
+    /// overflow clobbers this before any other field.
+    stack_canary: u64,
 }
 
 impl core::fmt::Debug for Task {
@@ -72,24 +74,18 @@ impl core::fmt::Debug for Task {
 
 impl Drop for Task {
     fn drop(&mut self) {
-        framealloc::dealloc_frames(self.kernel_stack, TASK_STACK_FRAMES + TASK_STACK_SLACK_FRAMES)
+        framealloc::dealloc_frames(self.kernel_stack, TASK_STACK_FRAMES)
             .expect("task: failed to free its kernel stack");
     }
 }
 
 impl Task {
-    /// Allocate an aligned kernel stack and place the TCB at its base.
+    /// Allocate a kernel stack and place the TCB at its base.
     pub fn new(entry: TaskEntry, args: &[&str]) -> *mut Task {
-        assert!(TASK_STACK_SIZE.is_power_of_two());
         assert!(core::mem::size_of::<Task>() <= TASK_STACK_SIZE);
 
-        // The frame allocator is only page aligned, so reserve spare pages and
-        // align the usable base up to a full stack size.
-        let raw = framealloc::alloc_frames(TASK_STACK_FRAMES + TASK_STACK_SLACK_FRAMES)
+        let base = framealloc::alloc_frames(TASK_STACK_FRAMES)
             .expect("task: out of virtual frames for a kernel stack");
-        let base = VirtAddr::new(
-            (raw.as_u64() + (TASK_STACK_SIZE as u64 - 1)) & !(TASK_STACK_SIZE as u64 - 1),
-        );
         let stack_top = base + TASK_STACK_SIZE as u64;
 
         // Pre-fault every stack page. If a task's stack touches a lazy page
@@ -98,12 +94,13 @@ impl Task {
         unsafe { core::ptr::write_bytes(base.as_mut_ptr::<u8>(), 0, TASK_STACK_SIZE) };
 
         let task = Task {
-            kernel_stack: raw,
+            kernel_stack: base,
             entry,
             args: TaskArgs::new(args),
             context: TaskContext::new(stack_top, sched::task_entry_trampoline),
             ticks_to_delay: 0,
             exit_status: 0,
+            stack_canary: STACK_CANARY_MAGIC,
         };
         let tcb = base.as_mut_ptr::<Task>();
         unsafe { tcb.write(task) };

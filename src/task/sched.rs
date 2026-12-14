@@ -1,8 +1,14 @@
-use core::sync::atomic::Ordering;
+use core::{
+    ptr::null_mut,
+    sync::atomic::{AtomicPtr, Ordering},
+};
 
 use alloc::vec::Vec;
 
-use crate::{println, task::{TASK_STACK_SIZE, Task, context::TaskContext, idle::IDLE_TASK}};
+use crate::{
+    println,
+    task::{STACK_CANARY_MAGIC, Task, context::TaskContext, idle::IDLE_TASK},
+};
 
 /// Raw task pointers in the ready queue. `*mut Task` is `!Send`, but the queue
 /// is only touched on a single core, never concurrently from two CPU threads.
@@ -15,18 +21,27 @@ static TASK_DELAYED_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new
 static TASK_PARKED_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
 static TASK_EXITED_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
 
-/// The TCB sits at the base of the task's power-of-two aligned kernel stack,
-/// so masking `rsp` yields its address directly.
+/// TCB of the task currently owning the CPU. `switch_context` updates it as
+/// the stack is swapped, so it always matches the running stack.
+static CURRENT_TASK: AtomicPtr<Task> = AtomicPtr::new(null_mut());
+
 pub fn current_task() -> *mut Task {
-    let rsp: u64;
-    unsafe { core::arch::asm!("mov {}, rsp", out(reg) rsp, options(nomem, nostack)) };
-    (rsp & !(TASK_STACK_SIZE as u64 - 1)) as *mut Task
+    CURRENT_TASK.load(Ordering::Relaxed)
+}
+
+/// Panic if the task's stack overflowed into its TCB and clobbered the canary.
+fn assert_stack_intact(task: *mut Task) {
+    assert!(
+        unsafe { (*task).stack_canary } == STACK_CANARY_MAGIC,
+        "kernel stack overflow: TCB canary corrupted"
+    );
 }
 
 /// Yield task and put it to ready queue. When nothing else is runnable, hand
 /// the CPU to the idle task instead.
 pub fn yield_now() {
     let cur = current_task();
+    assert_stack_intact(cur);
     let idle = IDLE_TASK.load(Ordering::Relaxed);
     assert!(!idle.is_null(), "yield_now called before init_idle");
 
@@ -55,7 +70,7 @@ pub fn yield_now() {
 
     // SAFETY: `cur` is alive (queued unless it is idle); `next` was taken out
     // of the queue and is this task's until it yields again.
-    unsafe { switch_context(&mut (*cur).context, &(*next).context) };
+    unsafe { switch_context(&mut (*cur).context, &(*next).context, next) };
 }
 
 /// Block the current task for `ticks` timer ticks.
@@ -65,6 +80,7 @@ pub fn delay(ticks: u64) {
     }
 
     let cur = current_task();
+    assert_stack_intact(cur);
     let idle = IDLE_TASK.load(Ordering::Relaxed);
     assert!(!idle.is_null(), "delay called before init_idle");
     assert!(cur != idle, "the idle task cannot delay");
@@ -85,13 +101,14 @@ pub fn delay(ticks: u64) {
 
     // SAFETY: `cur` is alive in the delayed queue; `next` came out of the
     // ready queue (or is idle) and owns the CPU until it yields.
-    unsafe { switch_context(&mut (*cur).context, &(*next).context) };
+    unsafe { switch_context(&mut (*cur).context, &(*next).context, next) };
 }
 
 /// Block the current task until someone calls `unpark` on it.
 #[allow(dead_code)]
 pub fn park() {
     let cur = current_task();
+    assert_stack_intact(cur);
     let idle = IDLE_TASK.load(Ordering::Relaxed);
     assert!(!idle.is_null(), "park called before init_idle");
     assert!(cur != idle, "the idle task cannot park");
@@ -109,7 +126,7 @@ pub fn park() {
 
     // SAFETY: `cur` is alive in the parked queue; `next` came out of the ready
     // queue (or is idle) and owns the CPU until it yields.
-    unsafe { switch_context(&mut (*cur).context, &(*next).context) };
+    unsafe { switch_context(&mut (*cur).context, &(*next).context, next) };
 }
 
 /// Wake a parked task; a no-op if it is not currently parked.
@@ -129,6 +146,7 @@ pub fn unpark(task: *mut Task) {
 /// later by `reclaim_all_exited_tasks`.
 pub fn exit(status: u8) -> ! {
     let cur = current_task();
+    assert_stack_intact(cur);
     let idle = IDLE_TASK.load(Ordering::Relaxed);
     assert!(!idle.is_null(), "exit called before init_idle");
     assert!(cur != idle, "the idle task cannot exit");
@@ -147,7 +165,7 @@ pub fn exit(status: u8) -> ! {
 
     // SAFETY: `cur` is alive in the exited queue; `next` came out of the ready
     // queue (or is idle) and owns the CPU until it yields.
-    unsafe { switch_context(&mut (*cur).context, &(*next).context) };
+    unsafe { switch_context(&mut (*cur).context, &(*next).context, next) };
     unreachable!("an exited task was resumed");
 }
 
@@ -209,44 +227,63 @@ pub fn start_scheduler() -> ! {
 
     // The boot context is saved once and never resumed.
     let mut boot_context = TaskContext::empty();
-    unsafe { switch_context(&mut boot_context, &(*next).context) };
+    unsafe { switch_context(&mut boot_context, &(*next).context, next) };
 
     unreachable!("scheduler: resumed the boot context");
 }
 
 /// First code a fresh task runs: `TaskContext::new` puts this address where
-/// `switch_context` returns to.
+/// `switch_context` returns to, with this task already in `CURRENT_TASK`.
 pub(crate) extern "C" fn task_entry_trampoline() -> ! {
-    // SAFETY: `current_task` masks the live `rsp`, which switch_context has
-    // already pointed at the TCB's stack; only one task runs on a single core.
+    // SAFETY: switch_context stored this task's TCB before resuming its stack;
+    // only one task runs on a single core.
     let task = unsafe { &*current_task() };
     (task.entry)(task.args.clone())
 }
 
-/// Save rflags and callee-saved registers on the old stack, swap stacks,
-/// restore. RFLAGS matters because tasks are switched from an IRQ handler
-/// (IF clear); without restoring it the resumed task would run with
-/// interrupts off.
+/// Save rflags and the callee-saved registers into `_old`, load them from
+/// `_new`, swap stacks and `ret` into the new task's return address. RFLAGS
+/// matters because tasks are switched from an IRQ handler (IF clear); without
+/// restoring it the resumed task would run with interrupts off.
 #[unsafe(naked)]
-extern "C" fn switch_context(_old: *mut TaskContext, _new: *const TaskContext) {
+extern "C" fn switch_context(_old: *mut TaskContext, _new: *const TaskContext, _next: *mut Task) {
     core::arch::naked_asm!(
-        // rdi = old, rsi = new.
+        // rdi = old, rsi = new, rdx = next task. Field offsets come from the
+        // #[repr(C)] TaskContext layout.
         "pushfq",
-        "push rbx",
-        "push rbp",
-        "push r12",
-        "push r13",
-        "push r14",
-        "push r15",
-        "mov [rdi], rsp",
-        "mov rsp, [rsi]",
-        "pop r15",
-        "pop r14",
-        "pop r13",
-        "pop r12",
-        "pop rbp",
-        "pop rbx",
+        // Keep interrupts off until the new context's popfq, so no tick can
+        // observe the new rsp paired with the old CURRENT_TASK.
+        "cli",
+        "pop rax",
+        "mov [rdi + {rflags_off}], rax",
+        "mov [rdi + {r15_off}], r15",
+        "mov [rdi + {r14_off}], r14",
+        "mov [rdi + {r13_off}], r13",
+        "mov [rdi + {r12_off}], r12",
+        "mov [rdi + {rbp_off}], rbp",
+        "mov [rdi + {rbx_off}], rbx",
+        "mov [rdi + {rsp_off}], rsp",
+        // Resume the new task; its rsp points at the return address `ret`
+        // consumes.
+        "mov r15, [rsi + {r15_off}]",
+        "mov r14, [rsi + {r14_off}]",
+        "mov r13, [rsi + {r13_off}]",
+        "mov r12, [rsi + {r12_off}]",
+        "mov rbp, [rsi + {rbp_off}]",
+        "mov rbx, [rsi + {rbx_off}]",
+        "mov rsp, [rsi + {rsp_off}]",
+        "mov [rip + {current}], rdx",
+        "push qword ptr [rsi + {rflags_off}]",
         "popfq",
         "ret",
+        r15_off = const core::mem::offset_of!(TaskContext, r15),
+        r14_off = const core::mem::offset_of!(TaskContext, r14),
+        r13_off = const core::mem::offset_of!(TaskContext, r13),
+        r12_off = const core::mem::offset_of!(TaskContext, r12),
+        rbp_off = const core::mem::offset_of!(TaskContext, rbp),
+        rbx_off = const core::mem::offset_of!(TaskContext, rbx),
+        rflags_off = const core::mem::offset_of!(TaskContext, rflags),
+        rsp_off = const core::mem::offset_of!(TaskContext, rsp),
+        current = sym CURRENT_TASK,
     );
 }

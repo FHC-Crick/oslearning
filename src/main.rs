@@ -72,8 +72,8 @@ pub extern "C" fn main(boot_info_phys: u64) {
     task::spawn(main_task, &[]);
     task::idle::init();
 
-    // Interrupts stay off until the first task's popfq: the boot context has
-    // no TCB for `current_task` to find, so a timer tick here would crash.
+    // Interrupts stay off until the first task's popfq: CURRENT_TASK is still
+    // null here, so a timer tick would crash in `current_task`.
     task::sched::start_scheduler();
 }
 
