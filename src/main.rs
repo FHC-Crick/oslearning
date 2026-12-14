@@ -5,7 +5,7 @@
 use spin::Once;
 use x86_64::PhysAddr;
 
-use crate::dev::{display::vga, keyboard::Key};
+use crate::{dev::{display::vga, keyboard::Key}, task::TaskArgs};
 
 extern crate alloc;
 
@@ -14,10 +14,50 @@ mod dev;
 mod mem;
 mod print;
 mod traps;
+mod task;
 
 pub static BOOT_INFO_PHYS: Once<PhysAddr> = Once::new();
 
 core::arch::global_asm!(include_str!("asm/startup.asm"));
+
+fn task1(args: TaskArgs) -> ! {
+    let cnt = args[1].as_str().parse::<usize>().unwrap();
+    for _ in 0..cnt {
+        println!("{}", args[0]);
+    }
+    task::sched::exit(0);
+}
+
+fn task2(args: TaskArgs) -> ! {
+    let cnt = args[1].as_str().parse::<usize>().unwrap();
+    for _ in 0..cnt {
+        println!("{}", args[0]);
+    }
+    task::sched::exit(67);
+}
+
+fn main_task(_args: TaskArgs) -> ! {
+    loop {
+        task::sched::reclaim_all_exited_tasks();
+
+        let sc = x86_64::instructions::interrupts::without_interrupts(|| {
+            dev::keyboard::KEYBOARD_RX_QUEUE.lock().pop_front()
+        });
+        if let Some(sc) = sc {
+            match dev::keyboard::try_decode_scancode(sc) {
+                Some(Key::Char(c)) => print!("{}", c),
+                Some(Key::Backspace) => print::backspace(),
+                Some(Key::Left) => vga::move_cursor(-1, 0),
+                Some(Key::Right) => vga::move_cursor(1, 0),
+                Some(Key::Up) => vga::move_cursor(0, -1),
+                Some(Key::Down) => vga::move_cursor(0, 1),
+                None => {}
+            }
+        } else {
+            task::sched::delay(1);
+        }
+    }
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn main(boot_info_phys: u64) {
@@ -25,10 +65,7 @@ pub extern "C" fn main(boot_info_phys: u64) {
     vga::init();
     traps::init();
     mem::init();
-
-    x86_64::instructions::interrupts::enable();
-
-    println!("Hello world is back!");
+    dev::timer::init();
 
     // First touch of a reserved vmalloc page faults; the handler maps a fresh
     // zeroed frame, then the retried write succeeds.
@@ -46,24 +83,14 @@ pub extern "C" fn main(boot_info_phys: u64) {
     assert_eq!(unsafe { *va.as_ptr::<u8>() }, 0x55);
     println!("vmalloc free and reuse ok at {va:?}");
 
-    loop {
-        let sc = x86_64::instructions::interrupts::without_interrupts(|| {
-            dev::keyboard::KEYBOARD_RX_QUEUE.lock().pop_front()
-        });
-        if let Some(sc) = sc {
-            match dev::keyboard::try_decode_scancode(sc) {
-                Some(Key::Char(c)) => print!("{}", c),
-                Some(Key::Backspace) => print::backspace(),
-                Some(Key::Left) => vga::move_cursor(-1, 0),
-                Some(Key::Right) => vga::move_cursor(1, 0),
-                Some(Key::Up) => vga::move_cursor(0, -1),
-                Some(Key::Down) => vga::move_cursor(0, 1),
-                None => {}
-            }
-        } else {
-            x86_64::instructions::hlt();
-        }
-    }
+    task::spawn(task1, &["task1", "5"]);
+    task::spawn(task2, &["task2", "10"]);
+    task::spawn(main_task, &[]);
+    task::idle::init();
+
+    // Interrupts stay off until the first task's popfq: CURRENT_TASK is still
+    // null here, so a timer tick would crash in `current_task`.
+    task::sched::start_scheduler();
 }
 
 #[panic_handler]

@@ -12,7 +12,7 @@ pub fn init() {
     unsafe {
         pics.initialize();
 
-        // Mask all interrupts except keyboard.
-        pics.write_masks(0xfd, 0xff);
+        // Mask all interrupts except timer and keyboard.
+        pics.write_masks(0xfc, 0xff);
     }
 }
