@@ -2,10 +2,16 @@
 #![no_main]
 #![feature(abi_x86_interrupt)]
 
-use spin::Once;
+use alloc::collections::VecDeque;
+
+use spin::{Mutex, Once};
 use x86_64::PhysAddr;
 
-use crate::{dev::{display::vga, keyboard::Key}, task::TaskArgs};
+use crate::{
+    dev::{display::vga, keyboard::Key},
+    sync::semaphore::Semaphore,
+    task::{sched, TaskArgs},
+};
 
 extern crate alloc;
 
@@ -15,25 +21,45 @@ mod mem;
 mod print;
 mod traps;
 mod task;
+mod sync;
 
 pub static BOOT_INFO_PHYS: Once<PhysAddr> = Once::new();
 
 core::arch::global_asm!(include_str!("asm/startup.asm"));
 
-fn task1(args: TaskArgs) -> ! {
-    let cnt = args[1].as_str().parse::<usize>().unwrap();
-    for _ in 0..cnt {
-        println!("{}", args[0]);
+const BUF_CAP: usize = 4;
+const PRODUCER_ITEMS: usize = 10;
+
+static BUFFER: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+/// Free slots in BUFFER; producers take, consumers release.
+static EMPTY_SLOTS: Semaphore = Semaphore::new(BUF_CAP);
+/// Filled slots in BUFFER; consumers take, producers release.
+static FULL_SLOTS: Semaphore = Semaphore::new(0);
+
+fn producer(_args: TaskArgs) -> ! {
+    for i in 0..PRODUCER_ITEMS as u8 {
+        sched::delay(50);
+        EMPTY_SLOTS.take();
+        let mut buffer_guard = BUFFER.lock();
+        buffer_guard.push_back(i);
+        println!("producer: put {}, {} slots used", i, buffer_guard.len());
+        drop(buffer_guard);
+        FULL_SLOTS.release();
     }
-    task::sched::exit(0);
+    sched::exit(0);
 }
 
-fn task2(args: TaskArgs) -> ! {
-    let cnt = args[1].as_str().parse::<usize>().unwrap();
-    for _ in 0..cnt {
-        println!("{}", args[0]);
+fn consumer(_args: TaskArgs) -> ! {
+    for _ in 0..PRODUCER_ITEMS {
+        sched::delay(100);
+        FULL_SLOTS.take();
+        let mut buffer_guard = BUFFER.lock();
+        let byte = buffer_guard.pop_front().expect("consumer: buffer empty despite FULL_SLOTS");
+        println!("consumer: take {}, {} slots used", byte, buffer_guard.len());
+        drop(buffer_guard);
+        EMPTY_SLOTS.release();
     }
-    task::sched::exit(67);
+    sched::exit(0);
 }
 
 fn main_task(_args: TaskArgs) -> ! {
@@ -83,8 +109,8 @@ pub extern "C" fn main(boot_info_phys: u64) {
     assert_eq!(unsafe { *va.as_ptr::<u8>() }, 0x55);
     println!("vmalloc free and reuse ok at {va:?}");
 
-    task::spawn(task1, &["task1", "5"]);
-    task::spawn(task2, &["task2", "10"]);
+    task::spawn(producer, &[]);
+    task::spawn(consumer, &[]);
     task::spawn(main_task, &[]);
     task::idle::init();
 

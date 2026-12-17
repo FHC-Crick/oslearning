@@ -13,7 +13,7 @@ use crate::{
 /// Raw task pointers in the ready queue. `*mut Task` is `!Send`, but the queue
 /// is only touched on a single core, never concurrently from two CPU threads.
 #[repr(transparent)]
-pub(super) struct TaskPtr(pub(super) *mut Task);
+pub struct TaskPtr(pub *mut Task);
 unsafe impl Send for TaskPtr {}
 
 pub(super) static TASK_READY_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
