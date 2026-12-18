@@ -2,15 +2,15 @@
 #![no_main]
 #![feature(abi_x86_interrupt)]
 
-use alloc::collections::VecDeque;
+use alloc::string::ToString;
 
-use spin::{Mutex, Once};
+use spin::Once;
 use x86_64::PhysAddr;
 
 use crate::{
     dev::{display::vga, keyboard::Key},
-    sync::semaphore::Semaphore,
-    task::{sched, TaskArgs},
+    sync::{mutex::Mutex, semaphore::Semaphore},
+    task::TaskArgs,
 };
 
 extern crate alloc;
@@ -19,47 +19,39 @@ mod bootinfo;
 mod dev;
 mod mem;
 mod print;
-mod traps;
-mod task;
 mod sync;
+mod task;
+mod traps;
 
 pub static BOOT_INFO_PHYS: Once<PhysAddr> = Once::new();
 
 core::arch::global_asm!(include_str!("asm/startup.asm"));
 
-const BUF_CAP: usize = 4;
-const PRODUCER_ITEMS: usize = 10;
+const NR_PHILOSOPHERS: usize = 5;
+const SEM_MAX_CHOPSTICK_HOLDERS: Semaphore = Semaphore::new(NR_PHILOSOPHERS - 1);
 
-static BUFFER: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
-/// Free slots in BUFFER; producers take, consumers release.
-static EMPTY_SLOTS: Semaphore = Semaphore::new(BUF_CAP);
-/// Filled slots in BUFFER; consumers take, producers release.
-static FULL_SLOTS: Semaphore = Semaphore::new(0);
+static CHOPSTICKS: [Mutex<()>; NR_PHILOSOPHERS] = [const { Mutex::new(()) }; NR_PHILOSOPHERS];
 
-fn producer(_args: TaskArgs) -> ! {
-    for i in 0..PRODUCER_ITEMS as u8 {
-        sched::delay(50);
-        EMPTY_SLOTS.take();
-        let mut buffer_guard = BUFFER.lock();
-        buffer_guard.push_back(i);
-        println!("producer: put {}, {} slots used", i, buffer_guard.len());
-        drop(buffer_guard);
-        FULL_SLOTS.release();
+fn philosopher_task(args: TaskArgs) -> ! {
+    let id = args[0].as_str().parse::<usize>().unwrap();
+    loop {
+        SEM_MAX_CHOPSTICK_HOLDERS.take();
+        let g1 = CHOPSTICKS[id].lock();
+        let g2 = CHOPSTICKS[(id + 1) % NR_PHILOSOPHERS].lock();
+        println!("philosopher_task[{id}] eating...");
+        task::sched::delay(200);
+        drop(g2);
+        drop(g1);
+        SEM_MAX_CHOPSTICK_HOLDERS.release();
+        task::sched::delay(100);
     }
-    sched::exit(0);
 }
 
-fn consumer(_args: TaskArgs) -> ! {
-    for _ in 0..PRODUCER_ITEMS {
-        sched::delay(100);
-        FULL_SLOTS.take();
-        let mut buffer_guard = BUFFER.lock();
-        let byte = buffer_guard.pop_front().expect("consumer: buffer empty despite FULL_SLOTS");
-        println!("consumer: take {}, {} slots used", byte, buffer_guard.len());
-        drop(buffer_guard);
-        EMPTY_SLOTS.release();
+fn philosophers_generator_task(_args: TaskArgs) -> ! {
+    for i in 0..NR_PHILOSOPHERS {
+        task::spawn(philosopher_task, &[i.to_string().as_str()]);
     }
-    sched::exit(0);
+    task::sched::exit(0);
 }
 
 fn main_task(_args: TaskArgs) -> ! {
@@ -109,9 +101,8 @@ pub extern "C" fn main(boot_info_phys: u64) {
     assert_eq!(unsafe { *va.as_ptr::<u8>() }, 0x55);
     println!("vmalloc free and reuse ok at {va:?}");
 
-    task::spawn(producer, &[]);
-    task::spawn(consumer, &[]);
     task::spawn(main_task, &[]);
+    task::spawn(philosophers_generator_task, &[]);
     task::idle::init();
 
     // Interrupts stay off until the first task's popfq: CURRENT_TASK is still
