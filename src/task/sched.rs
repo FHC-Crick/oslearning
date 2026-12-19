@@ -13,7 +13,7 @@ use crate::{
 /// Raw task pointers in the ready queue. `*mut Task` is `!Send`, but the queue
 /// is only touched on a single core, never concurrently from two CPU threads.
 #[repr(transparent)]
-pub(super) struct TaskPtr(pub(super) *mut Task);
+pub struct TaskPtr(pub *mut Task);
 unsafe impl Send for TaskPtr {}
 
 pub(super) static TASK_READY_QUEUE: spin::Mutex<Vec<TaskPtr>> = spin::Mutex::new(Vec::new());
@@ -144,6 +144,7 @@ pub fn unpark(task: *mut Task) {
 /// Terminate the current task with `status`, then schedule another task. Never
 /// returns: the exited task stays out of the ready queue and is reclaimed
 /// later by `reclaim_all_exited_tasks`.
+#[allow(dead_code)]
 pub fn exit(status: u8) -> ! {
     let cur = current_task();
     assert_stack_intact(cur);

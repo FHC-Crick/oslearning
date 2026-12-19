@@ -1,32 +1,44 @@
+use crate::dev::tty::{self, Tty};
+use crate::sync::mutex::Mutex;
+
 pub struct Printer;
-pub const COM1_BASE: u16 = 0x3f8;
+
+
+/// Serializes whole `print!` calls so tasks never interleave mid-line.
+pub static PRINT_LOCK: Mutex<()> = Mutex::new(());
 
 impl Printer {
-    fn write_serial(&self, byte: u8) {
-        // COM1 is already initialized by startup.asm.  Poll LSR bit 5
-        // (transmitter holding register empty) and then write the byte.
-        unsafe {
-            while (crate::dev::inb(COM1_BASE + 5) & 0x20) == 0 {}
-            crate::dev::outb(COM1_BASE, byte);
-        }
-    }
-
     fn write_byte(&mut self, byte: u8) {
-        self.write_serial(byte);
-        crate::dev::display::vga::put_char(byte as char);
+        // After `tty::init`, both consoles are locked and we mirror output to
+        // serial and VGA; before that only early serial is available.
+        match (tty::SERIAL_CONSOLE.get(), tty::VGA_CONSOLE.get()) {
+            (Some(serial), Some(vga)) => {
+                serial.write_byte(byte);
+                vga.write_byte(byte);
+            }
+            _ => tty::EARLY_SERIAL_CONSOLE.write_byte(byte),
+        }
     }
 }
 
 /// Erase the last console cell on both serial and VGA.
 pub fn backspace() {
-    if !crate::dev::display::vga::backspace() {
-        return;
-    }
-
-    // A terminal erases the previous glyph on BS, space, BS.
-    let printer = Printer;
-    for byte in [0x08, b' ', 0x08] {
-        printer.write_serial(byte);
+    let _guard = PRINT_LOCK.lock();
+    match (tty::SERIAL_CONSOLE.get(), tty::VGA_CONSOLE.get()) {
+        (Some(serial), Some(vga)) => {
+            if !vga.backspace() {
+                return;
+            }
+            // A terminal erases the previous glyph on BS, space, BS.
+            for byte in [0x08u8, b' ', 0x08] {
+                serial.write_byte(byte);
+            }
+        }
+        _ => {
+            for byte in [0x08u8, b' ', 0x08] {
+                tty::EARLY_SERIAL_CONSOLE.write_byte(byte);
+            }
+        }
     }
 }
 
@@ -43,6 +55,7 @@ impl core::fmt::Write for Printer {
 macro_rules! print {
     ($($arg:tt)*) => {{
         use core::fmt::Write;
+        let _guard = $crate::print::PRINT_LOCK.lock();
         let _ = $crate::print::Printer.write_fmt(format_args!($($arg)*));
     }};
 }

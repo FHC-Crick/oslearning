@@ -1,6 +1,7 @@
 pub mod display;
 pub mod keyboard;
 pub mod timer;
+pub mod tty;
 
 pub unsafe fn inb(port: u16) -> u8 {
     let value: u8;

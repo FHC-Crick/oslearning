@@ -109,5 +109,10 @@ impl Task {
 }
 
 pub fn spawn(entry: TaskEntry, args: &[&str]) {
-    TASK_READY_QUEUE.lock().push(sched::TaskPtr(Task::new(entry, args)));
+    // Build the task before touching the queue: allocating and zeroing the
+    // stack is slow, and a timer tick must never spin on TASK_READY_QUEUE.
+    let task = Task::new(entry, args);
+    x86_64::instructions::interrupts::without_interrupts(|| {
+        TASK_READY_QUEUE.lock().push(sched::TaskPtr(task));
+    });
 }
