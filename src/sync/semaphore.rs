@@ -20,15 +20,15 @@ impl Semaphore {
 
     /// Acquire one token (P); blocks the current task until one is available.
     pub fn take(&self) {
-        x86_64::instructions::interrupts::without_interrupts(|| loop {
+        x86_64::instructions::interrupts::without_interrupts(|| {
             if self.cnt.load(Ordering::Relaxed) > 0 {
                 self.cnt.fetch_sub(1, Ordering::Relaxed);
                 return;
             }
             // SAFETY: interrupts are off, so no other task touches `waiters`.
             unsafe { (*self.waiters.get()).push(TaskPtr(sched::current_task())) };
-            // Loop re-checks cnt after wake: another task may have stolen the
-            // token first, in which case we park again.
+            // `release` hands the token directly to us, so no re-check needed.
+            // Parking inside the interrupts-off block prevents a lost wakeup.
             sched::park();
         });
     }
@@ -36,10 +36,14 @@ impl Semaphore {
     /// Release one token (V) and wake one blocked task, if any.
     pub fn release(&self) {
         x86_64::instructions::interrupts::without_interrupts(|| {
-            self.cnt.fetch_add(1, Ordering::Relaxed);
             // SAFETY: interrupts are off, so no other task touches `waiters`.
-            let waiter = unsafe { (*self.waiters.get()).pop() };
-            if let Some(waiter) = waiter {
+            let waiters = unsafe { &mut *self.waiters.get() };
+            if waiters.is_empty() {
+                self.cnt.fetch_add(1, Ordering::Relaxed);
+            } else {
+                // Hand the token straight to the oldest waiter (FIFO) so the
+                // releaser cannot re-acquire it before the waiter runs.
+                let waiter = waiters.remove(0);
                 sched::unpark(waiter.0);
             }
         });
@@ -47,7 +51,6 @@ impl Semaphore {
 
     /// Release a token without waking anyone or touching scheduler state, so
     /// it is safe in panic context where `release` might not be.
-    #[allow(dead_code)]
     pub unsafe fn force_release(&self) {
         self.cnt.fetch_add(1, Ordering::Relaxed);
     }

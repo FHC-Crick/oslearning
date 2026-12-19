@@ -144,6 +144,7 @@ pub fn unpark(task: *mut Task) {
 /// Terminate the current task with `status`, then schedule another task. Never
 /// returns: the exited task stays out of the ready queue and is reclaimed
 /// later by `reclaim_all_exited_tasks`.
+#[allow(dead_code)]
 pub fn exit(status: u8) -> ! {
     let cur = current_task();
     assert_stack_intact(cur);

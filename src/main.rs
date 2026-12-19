@@ -2,14 +2,12 @@
 #![no_main]
 #![feature(abi_x86_interrupt)]
 
-use alloc::string::ToString;
 
 use spin::Once;
 use x86_64::PhysAddr;
 
 use crate::{
-    dev::{display::vga, keyboard::Key},
-    sync::{mutex::Mutex, semaphore::Semaphore},
+    dev::{display::vga, keyboard::Key, tty::Tty},
     task::TaskArgs,
 };
 
@@ -27,48 +25,35 @@ pub static BOOT_INFO_PHYS: Once<PhysAddr> = Once::new();
 
 core::arch::global_asm!(include_str!("asm/startup.asm"));
 
-const NR_PHILOSOPHERS: usize = 5;
-const SEM_MAX_CHOPSTICK_HOLDERS: Semaphore = Semaphore::new(NR_PHILOSOPHERS - 1);
-
-static CHOPSTICKS: [Mutex<()>; NR_PHILOSOPHERS] = [const { Mutex::new(()) }; NR_PHILOSOPHERS];
-
-fn philosopher_task(args: TaskArgs) -> ! {
-    let id = args[0].as_str().parse::<usize>().unwrap();
+#[allow(dead_code)]
+fn task1(_args: TaskArgs) -> ! {
     loop {
-        SEM_MAX_CHOPSTICK_HOLDERS.take();
-        let g1 = CHOPSTICKS[id].lock();
-        let g2 = CHOPSTICKS[(id + 1) % NR_PHILOSOPHERS].lock();
-        println!("philosopher_task[{id}] eating...");
-        task::sched::delay(200);
-        drop(g2);
-        drop(g1);
-        SEM_MAX_CHOPSTICK_HOLDERS.release();
-        task::sched::delay(100);
+        print!("ThisIsAVeryLongStringSoIAmGoingToPrintItToShowWhatWillHappenIfTheConsoleIsNotLocked...");
+        // task::sched::delay(100);
     }
 }
 
-fn philosophers_generator_task(_args: TaskArgs) -> ! {
-    for i in 0..NR_PHILOSOPHERS {
-        task::spawn(philosopher_task, &[i.to_string().as_str()]);
+#[allow(dead_code)]
+fn task2(_args: TaskArgs) -> ! {
+    loop {
+        print!("⬛");
+        // task::sched::delay(100);
     }
-    task::sched::exit(0);
 }
 
 fn main_task(_args: TaskArgs) -> ! {
     loop {
         task::sched::reclaim_all_exited_tasks();
 
-        let sc = x86_64::instructions::interrupts::without_interrupts(|| {
-            dev::keyboard::KEYBOARD_RX_QUEUE.lock().pop_front()
-        });
+        let sc = dev::tty::VGA_CONSOLE.get().unwrap().read_byte();
         if let Some(sc) = sc {
             match dev::keyboard::try_decode_scancode(sc) {
                 Some(Key::Char(c)) => print!("{}", c),
                 Some(Key::Backspace) => print::backspace(),
-                Some(Key::Left) => vga::move_cursor(-1, 0),
-                Some(Key::Right) => vga::move_cursor(1, 0),
-                Some(Key::Up) => vga::move_cursor(0, -1),
-                Some(Key::Down) => vga::move_cursor(0, 1),
+                Some(Key::Left) => dev::tty::VGA_CONSOLE.get().unwrap().move_cursor(-1, 0),
+                Some(Key::Right) => dev::tty::VGA_CONSOLE.get().unwrap().move_cursor(1, 0),
+                Some(Key::Up) => dev::tty::VGA_CONSOLE.get().unwrap().move_cursor(0, -1),
+                Some(Key::Down) => dev::tty::VGA_CONSOLE.get().unwrap().move_cursor(0, 1),
                 None => {}
             }
         } else {
@@ -84,6 +69,7 @@ pub extern "C" fn main(boot_info_phys: u64) {
     traps::init();
     mem::init();
     dev::timer::init();
+    dev::tty::init();
 
     // First touch of a reserved vmalloc page faults; the handler maps a fresh
     // zeroed frame, then the retried write succeeds.
@@ -102,7 +88,8 @@ pub extern "C" fn main(boot_info_phys: u64) {
     println!("vmalloc free and reuse ok at {va:?}");
 
     task::spawn(main_task, &[]);
-    task::spawn(philosophers_generator_task, &[]);
+    // task::spawn(task1, &[]);
+    // task::spawn(task2, &[]);
     task::idle::init();
 
     // Interrupts stay off until the first task's popfq: CURRENT_TASK is still
@@ -112,6 +99,8 @@ pub extern "C" fn main(boot_info_phys: u64) {
 
 #[panic_handler]
 fn panic_handler(info: &core::panic::PanicInfo) -> ! {
+    // The panicking task may still hold the print lock.
+    unsafe { print::PRINT_LOCK.force_unlock() };
     println!("{}", info);
 
     // Triple fault on panic so QEMU (-no-reboot) exits. Reading a bad address
